@@ -1,0 +1,28 @@
+/node_modules
+**/oh_modules
+/local.properties
+/.idea
+**/build
+/.hvigor
+.cxx
+/.clangd
+/.clang-format
+/.clang-tidy
+**/.test
+/.appanalyzer
+# DevEco 预览缓存与安装包
+**/.preview
+**/*.hap
+**/*.hsp
+**/*.app
+
+# macOS
+.DS_Store
+
+# 日志与临时文件
+*.log
+*.tmp
+
+# 本机签名配置：仓库里只放 build-profile.template.json5
+/build-profile.json5
+
