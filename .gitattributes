@@ -1,0 +1,5 @@
+# 让 GitHub 按 ArkTS 统计 .ets 源码
+*.ets linguist-language=ArkTS
+
+# QuickJS 为第三方 JS 引擎，不计入语言统计
+entry/src/main/cpp/quickjs/** linguist-vendored
