@@ -376,7 +376,7 @@ export struct RecommendScreen {
           }
         })
         .onClick(() => {
-          this.onNavigate(4);
+          this.onNavigate(5);
         })
 
         Row() {
@@ -409,7 +409,7 @@ export struct RecommendScreen {
           }
         })
         .onClick(() => {
-          this.onNavigate(4);
+          this.onNavigate(5);
         })
       }
       .width('100%')
@@ -617,7 +617,7 @@ export struct RecommendScreen {
       }
     })
     .onClick(() => {
-      this.onNavigate(4);
+      this.onNavigate(5);
     })
   }
 
@@ -682,7 +682,7 @@ export struct RecommendScreen {
             }
           }
           if (this.home.recommendations.length > 0) {
-            this.sectionHeader('推荐歌单', 2)
+            this.sectionHeader('推荐歌单', 3)
             this.songlistRow()
           }
           if (this.home.boards.length > 0) {

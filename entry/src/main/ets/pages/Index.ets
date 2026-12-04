@@ -6,6 +6,7 @@ import { PlayBar } from '../ui/components/PlayBar';
 import { SearchScreen } from '../ui/search/SearchScreen';
 import { RecommendScreen } from '../ui/recommend/RecommendScreen';
 import { BoardScreen } from '../ui/board/BoardScreen';
+import { MvScreen } from '../ui/mv/MvScreen';
 import { SonglistScreen } from '../ui/songlist/SonglistScreen';
 import { LibraryScreen } from '../ui/library/LibraryScreen';
 import { PlayerScreen } from '../ui/player/PlayerScreen';
@@ -29,6 +30,7 @@ class NavItem {
 const NAVS: NavItem[] = [
   new NavItem('home', '推荐'),
   new NavItem('board', '排行榜'),
+  new NavItem('mv', 'MV'),
   new NavItem('songlist', '歌单'),
   new NavItem('search', '搜索'),
   new NavItem('library', '我的'),
@@ -46,6 +48,7 @@ struct Index {
     const ctx = getContext(this) as common.UIAbilityContext;
     LibraryStore.init(ctx);
     NetEaseAuth.init(ctx);
+    NetEaseAuth.refreshAccount();
     PayFilter.init(ctx);
     Player.inst.historySink = (t: Track) => {
       LibraryStore.recordHistory(t);
@@ -136,20 +139,27 @@ struct Index {
               },
             })
           } else if (this.current === 2) {
+            MvScreen({
+              onPlayMv: (tracks: Track[], idx: number) => {
+                Player.inst.setQueueForMv(tracks, idx);
+                this.showPlayer = true;
+              },
+            })
+          } else if (this.current === 3) {
             SonglistScreen({
               onOpenPlayer: () => {
                 this.showPlayer = true;
               },
             })
-          } else if (this.current === 3) {
-            SearchScreen()
           } else if (this.current === 4) {
+            SearchScreen()
+          } else if (this.current === 5) {
             LibraryScreen({
               onOpenPlayer: () => {
                 this.showPlayer = true;
               },
             })
-          } else if (this.current === 5) {
+          } else if (this.current === 6) {
             SettingsScreen()
           } else {
             Column({ space: D.m }) {

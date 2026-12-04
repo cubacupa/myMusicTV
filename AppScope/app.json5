@@ -1,6 +1,6 @@
 {
   "app": {
-    "bundleName": "com.walkman.tv.hm",
+    "bundleName": "com.mymusictv.hm",
     "vendor": "walkman",
     "versionCode": 1000001,
     "versionName": "1.0.1",

@@ -11,7 +11,7 @@ export class UserScript {
   rawScript: string = '';
   importedAt: number = 0;
   enabled: boolean = true;
-  /** 从内置音源库安装时记录的下载链接；用于把库条目和已装脚本一一对上 */
+  /** 从链接导入时记录的下载地址 */
   sourceUrl: string = '';
 
   constructor(id: string = '', name: string = '', rawScript: string = '') {

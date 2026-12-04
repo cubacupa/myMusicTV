@@ -127,11 +127,21 @@ export class NetEaseAuth {
       const json = asObject(JSON.parse(resp.text) as Object);
       const data = json === null ? null : asObject(json['data']);
       if (data !== null) {
-        const level = asNum(data['redVipLevel'], 0);
-        const vipType = asNum(data['vipType'], 0);
-        const expire = asNum(data['expireTime'], 0);
-        NetEaseAuth.account.vip = (level > 0 || vipType > 0) && (expire <= 0 || expire > Date.now());
-        NetEaseAuth.account.vipText = NetEaseAuth.account.vip ? '黑胶 VIP' : '非 VIP（VIP 歌曲仍为试听）';
+        // 到期时间在 associator(黑胶) / musicPackage(音乐包) 里，顶层没有 expireTime；
+        // redVipLevel 只表示历史开通过，不能作为有效会员判断
+        const now = Date.now();
+        const assoc = asObject(data['associator']);
+        const pkg = asObject(data['musicPackage']);
+        const assocActive = assoc !== null && asNum(assoc['expireTime'], 0) > now;
+        const pkgActive = pkg !== null && asNum(pkg['expireTime'], 0) > now;
+        NetEaseAuth.account.vip = assocActive || pkgActive;
+        if (assocActive) {
+          NetEaseAuth.account.vipText = '黑胶 VIP';
+        } else if (pkgActive) {
+          NetEaseAuth.account.vipText = '音乐包（VIP 歌曲可播，无损需黑胶）';
+        } else {
+          NetEaseAuth.account.vipText = 'VIP 已过期，VIP 歌曲仅 128k';
+        }
       }
     } catch (e) {
       NetEaseAuth.account.vipText = 'VIP 状态未知';

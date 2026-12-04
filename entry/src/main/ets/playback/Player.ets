@@ -33,6 +33,8 @@ export class PlayerState {
   lyrics: LyricLine[] = [];
   lyricIndex: number = -1;
   buffering: boolean = false;
+  /** 当前是否在播放 MV（视频层） */
+  isMv: boolean = false;
 
   currentTrack(): Track | null {
     if (this.index < 0 || this.index >= this.queue.length) {
@@ -57,6 +59,7 @@ export class PlayerState {
     s.lyrics = this.lyrics;
     s.lyricIndex = this.lyricIndex;
     s.buffering = this.buffering;
+    s.isMv = this.isMv;
     return s;
   }
 }
@@ -88,6 +91,12 @@ export class Player {
   private tickTimer: number = -1;
   private prepared: boolean = false;
   private pendingPlay: boolean = false;
+  /** 进入 MV 时待绑定的视频 surfaceId，在 initialized 状态设置 */
+  private pendingSurfaceId: string = '';
+  /** 退出 MV 回到音频时待恢复的进度 */
+  private pendingSeekMs: number = 0;
+  /** 进入 MV 前的音频进度 */
+  private mvReturnMs: number = 0;
   private consecutiveFailures: number = 0;
   private playSeq: number = 0;
   /** 播放历史回调，由外部注入（写入 LibraryStore） */
@@ -147,6 +156,14 @@ export class Player {
     p.on('stateChange', (st: media.AVPlayerState) => {
       hilog.info(DOMAIN, TAG, 'state=%{public}s', st);
       if (st === 'initialized') {
+        if (this.pendingSurfaceId.length > 0) {
+          try {
+            p.surfaceId = this.pendingSurfaceId;
+          } catch (e) {
+            // surface 绑定失败时 MV 会黑屏，音频不受影响
+          }
+          this.pendingSurfaceId = '';
+        }
         p.prepare().catch((e: BusinessError) => {
           this.onPlayerError(`prepare 失败: ${e.message}`);
         });
@@ -165,6 +182,15 @@ export class Player {
           p.play().catch((e: BusinessError) => {
             this.onPlayerError(`播放失败: ${e.message}`);
           });
+        }
+        if (this.pendingSeekMs > 0) {
+          const ms = this.pendingSeekMs;
+          this.pendingSeekMs = 0;
+          try {
+            p.seek(ms, media.SeekMode.SEEK_CLOSEST);
+          } catch (e) {
+            // 恢复进度失败不影响播放
+          }
         }
       } else if (st === 'playing') {
         this.state.isPlaying = true;
@@ -280,6 +306,28 @@ export class Player {
     await this.playAt(startIndex);
   }
 
+  /** MV 列表点播：PlayerScreen 挂载后直接起视频，不需要先解析音频 */
+  pendingMvStart: boolean = false;
+
+  /** 只建立队列上下文不解析音频；退出 MV 时再按队列播音频 */
+  setQueueForMv(tracks: Track[], index: number): void {
+    this.playSeq++;
+    this.state.queue = tracks;
+    this.state.index = index;
+    this.state.isPlaying = false;
+    this.state.positionMs = 0;
+    this.state.durationMs = 0;
+    this.state.resolving = false;
+    this.state.warning = null;
+    this.state.quality = null;
+    this.state.error = null;
+    this.state.lyrics = [];
+    this.state.lyricIndex = -1;
+    this.state.isMv = false;
+    this.pendingMvStart = true;
+    this.emit();
+  }
+
   async playAt(index: number): Promise<void> {
     if (index < 0 || index >= this.state.queue.length) {
       return;
@@ -295,6 +343,7 @@ export class Player {
     this.state.lyrics = [];
     this.state.lyricIndex = -1;
     this.state.quality = null;
+    this.state.isMv = false;
     this.emit();
 
     let resolved: ResolvedTrack | null = null;
@@ -365,6 +414,66 @@ export class Player {
     this.state.error = message;
     this.stopTick();
     this.emit();
+  }
+
+  // ── MV ───────────────────────────────────────────────
+
+  /**
+   * 用同一个 AVPlayer 播放 MV：绑定 XComponent 的 surfaceId 后换成视频媒体源。
+   * surfaceId 必须在 initialized 状态设置，所以先记下来，在 stateChange 里绑定。
+   */
+  async playMvUrl(url: string, surfaceId: string): Promise<void> {
+    const p = this.av;
+    if (p === null) {
+      return;
+    }
+    this.mvReturnMs = this.state.positionMs;
+    this.state.isMv = true;
+    this.state.resolving = true;
+    this.state.error = null;
+    this.state.warning = null;
+    this.emit();
+    try {
+      if (p.state !== 'idle') {
+        await p.reset();
+      }
+      this.pendingSurfaceId = surfaceId;
+      this.pendingSeekMs = 0;
+      this.prepared = false;
+      this.pendingPlay = true;
+      p.url = url;
+    } catch (e) {
+      const err = e as BusinessError;
+      this.state.isMv = false;
+      this.onPlayerError(`MV 播放失败: ${err.message}`);
+    }
+  }
+
+  /** 退出 MV：释放视频源，回到当前歌曲音频并恢复原进度 */
+  async exitMv(): Promise<void> {
+    if (!this.state.isMv) {
+      return;
+    }
+    const idx = this.state.index;
+    const pos = this.mvReturnMs;
+    this.state.isMv = false;
+    const p = this.av;
+    if (p !== null) {
+      try {
+        if (p.state !== 'idle') {
+          await p.reset();
+        }
+      } catch (e) {
+        // 重置失败交给后续 playAt 覆盖
+      }
+    }
+    this.emit();
+    if (idx >= 0 && idx < this.state.queue.length) {
+      await this.playAt(idx);
+      if (pos > 1000) {
+        this.pendingSeekMs = pos;
+      }
+    }
   }
 
   async toggle(): Promise<void> {
@@ -451,6 +560,11 @@ export class Player {
   }
 
   private async handleCompleted(): Promise<void> {
+    if (this.state.isMv) {
+      // MV 放完回到音频队列
+      this.state.isMv = false;
+      this.emit();
+    }
     if (this.state.repeatMode === RepeatMode.ONE) {
       await this.seek(0);
       await this.resume();

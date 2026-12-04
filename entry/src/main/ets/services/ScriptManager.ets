@@ -121,7 +121,7 @@ export class ScriptManager {
 
   /**
    * 从链接导入：下载脚本文本后走 importAndActivate。
-   * 电视上直接粘贴 20KB 源码不现实，链接导入（配合内置音源库）才是可用入口。
+   * 电视上直接粘贴 20KB 源码不现实，从链接导入是主要入口。
    */
   static async importFromUrl(ctx: common.UIAbilityContext, url: string): Promise<ImportResult> {
     const u = url.trim();

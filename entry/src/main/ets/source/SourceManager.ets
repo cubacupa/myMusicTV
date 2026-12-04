@@ -1,4 +1,4 @@
-import { Quality, ResolvedTrack, SourceID, Track, qualityName } from '../model/Core';
+import { Quality, ResolvedTrack, SourceID, Track, highestQuality, qualityName } from '../model/Core';
 import { BuiltInResolver, ResolveException } from './BuiltInResolver';
 import { NetEaseAuth } from './NetEaseAuth';
 
@@ -51,9 +51,7 @@ export class SourceManager {
     if (!SourceManager.fallbackEnabled) {
       return null;
     }
-    const qForFallback = track.qualities.includes(preferred)
-      ? preferred
-      : (track.qualities.length > 0 ? track.qualities[0] : Quality.K128);
+    const qForFallback = SourceManager.builtInQuality(track, preferred);
     try {
       const res = await BuiltInResolver.resolve(track, qForFallback);
       const r = new ResolvedTrack();
@@ -66,6 +64,18 @@ export class SourceManager {
     } catch (e) {
       return null;
     }
+  }
+
+  /**
+   * 内置直连只请求一次。目录里没有目标档位时取该曲最高档，
+   * 不能退到 qualities[0]——网易云目录第一项恒为 128k，会把 Hi-Res 误降成标准音质。
+   */
+  private static builtInQuality(track: Track, preferred: Quality): Quality {
+    if (track.qualities.includes(preferred)) {
+      return preferred;
+    }
+    const best = highestQuality(track.qualities);
+    return best === null ? preferred : best;
   }
 
   /** 供脚本运行时注册的解析钩子；未注册时返回 null */

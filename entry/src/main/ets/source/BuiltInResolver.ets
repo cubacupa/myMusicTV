@@ -55,9 +55,14 @@ export class BuiltInResolver {
     if (r === null) {
       throw new ResolveException('网易云没有返回可用地址，可能已下架或独家版权');
     }
-    return new ResolvedUrl(r.url,
-      r.trial ? 'VIP 歌曲，只有试听片段' : null,
-      NetEaseEapi.qualityOf(r.level, r.br));
+    const actual = NetEaseEapi.qualityOf(r.level, r.br);
+    let warning: string | null = null;
+    if (r.trial) {
+      warning = 'VIP 歌曲，只有试听片段';
+    } else if (actual === Quality.K128 && quality !== Quality.K128) {
+      warning = '音源只返回标准音质（会员到期或版权限制）';
+    }
+    return new ResolvedUrl(r.url, warning, actual);
   }
 
   private static async resolveViaNetEaseSearch(track: Track, quality: Quality): Promise<ResolvedUrl> {

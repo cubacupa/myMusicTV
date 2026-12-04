@@ -1,4 +1,5 @@
 import { LengthMetrics } from '@kit.ArkUI';
+import { KeyCode } from '@kit.InputKit';
 import { C, D, F } from '../../common/Theme';
 import { qualityBadge, qualityColor, sourceName, Track } from '../../model/Core';
 import { Player, PlayerState, RepeatMode } from '../../playback/Player';
@@ -6,6 +7,7 @@ import { LyricParser, LyricLine } from '../../playback/LyricParser';
 import { LibraryStore } from '../../services/LibraryStore';
 import { GlyphButton, GlyphIcon } from '../components/GlyphButton';
 import { Playlist } from '../../model/Library';
+import { MvResolver } from '../../source/MvResolver';
 
 /** 全屏播放器：模糊封面底 + 旋转黑胶 + 逐行歌词 + 波形进度 */
 @Component
@@ -18,11 +20,27 @@ export struct PlayerScreen {
   @State showQueue: boolean = false;
   @State pickerLists: Playlist[] = [];
   @State pickerMsg: string = '';
+  /** MV：解析中 / 地址 / 无 MV 提示 */
+  @State mvLoading: boolean = false;
+  @State mvUrl: string = '';
+  @State mvMsg: string = '';
+  /** MV 控制条：遥控器 OK 键呼出/收起，左右键选择按钮 */
+  @State mvControls: boolean = false;
+  @State mvCtrlIndex: number = 1;
+  private mvCtrlTimer: number = -1;
+  private mvStarted: boolean = false;
+  private xController: XComponentController = new XComponentController();
   private listener: (s: PlayerState) => void = (s: PlayerState) => {
     const prevTrackId = this.st.currentTrack()?.id;
     this.st = s;
     const t = s.currentTrack();
     this.isFav = t !== null && LibraryStore.isFavorite(t.id);
+    // MV 播完 / 被内核切回音频时收起视频层
+    if (this.mvStarted && !s.isMv) {
+      this.mvStarted = false;
+      this.mvUrl = '';
+      this.hideMvControls();
+    }
     // 切歌后重置，确保第一句歌词能触发滚动
     if (prevTrackId !== (t?.id ?? '')) {
       this.lastLyricIndex = -1;
@@ -48,6 +66,11 @@ export struct PlayerScreen {
         this.rotation = this.rotation + 0.9;
       }
     }, 100);
+    // 从 MV 列表点进来的：队列已就绪，直接起视频
+    if (Player.inst.pendingMvStart) {
+      Player.inst.pendingMvStart = false;
+      this.startMv(true);
+    }
   }
 
   aboutToDisappear(): void {
@@ -57,6 +80,7 @@ export struct PlayerScreen {
       clearInterval(this.rotTimer);
       this.rotTimer = -1;
     }
+    this.stopMvCtrlTimer();
   }
 
   private openPicker(): void {
@@ -82,6 +106,136 @@ export struct PlayerScreen {
     setTimeout(() => {
       this.showListPicker = false;
     }, 700);
+  }
+
+  /** 解析当前歌曲的 MV 地址，成功后显示视频层；fallbackToAudio 用于 MV 列表点播失败时接着放音频 */
+  private async startMv(fallbackToAudio: boolean = false): Promise<void> {
+    const t = this.st.currentTrack();
+    if (t === null || this.mvLoading) {
+      return;
+    }
+    this.mvLoading = true;
+    this.mvMsg = '';
+    const info = await MvResolver.resolve(t);
+    this.mvLoading = false;
+    if (info === null || info.url.length === 0) {
+      this.mvMsg = '暂无可用 MV';
+      setTimeout(() => {
+        this.mvMsg = '';
+      }, 2500);
+      if (fallbackToAudio) {
+        await Player.inst.playAt(this.st.index);
+      }
+      return;
+    }
+    if (this.st.currentTrack()?.id !== t.id) {
+      return;
+    }
+    this.mvUrl = info.url;
+    // 等视频层节点完成渲染后再抢焦点，否则焦点会落回页面根节点
+    setTimeout(() => {
+      this.focusMvLayer();
+    }, 300);
+  }
+
+  private focusMvLayer(): void {
+    try {
+      this.getUIContext().getFocusController().requestFocus('mv_layer');
+    } catch (e) {
+      // 节点还没进入焦点链时忽略
+    }
+  }
+
+  /** 退出 MV：释放视频源并回到音频原进度 */
+  private async closeMv(): Promise<void> {
+    this.mvStarted = false;
+    this.hideMvControls();
+    await Player.inst.exitMv();
+    this.mvUrl = '';
+  }
+
+  // ── MV 控制条 ─────────────────────────────────────────
+
+  private showMvControls(): void {
+    this.mvControls = true;
+    this.mvCtrlIndex = 1;
+    this.startMvCtrlTimer();
+  }
+
+  private hideMvControls(): void {
+    if (!this.mvControls) {
+      return;
+    }
+    this.mvControls = false;
+    this.stopMvCtrlTimer();
+  }
+
+  private startMvCtrlTimer(): void {
+    this.stopMvCtrlTimer();
+    this.mvCtrlTimer = setTimeout(() => {
+      this.mvCtrlTimer = -1;
+      this.hideMvControls();
+    }, 8000);
+  }
+
+  private stopMvCtrlTimer(): void {
+    if (this.mvCtrlTimer !== -1) {
+      clearTimeout(this.mvCtrlTimer);
+      this.mvCtrlTimer = -1;
+    }
+  }
+
+  /** 0 快退 / 1 播放暂停 / 2 快进 / 3 退出 MV */
+  private onMvAction(index: number): void {
+    if (index === 0) {
+      Player.inst.seek(Math.max(0, this.st.positionMs - 10000));
+    } else if (index === 1) {
+      Player.inst.toggle();
+    } else if (index === 2) {
+      Player.inst.seek(this.st.positionMs + 10000);
+    } else {
+      this.closeMv();
+      return;
+    }
+    this.startMvCtrlTimer();
+  }
+
+  /**
+   * MV 视频层按键：
+   * OK 呼出控制条 / 确认当前选项；← → 在控制条选项间移动（收起时直接快退/快进）。
+   */
+  private handleMvKey(e: KeyEvent): void {
+    if (e.type !== KeyType.Down) {
+      return;
+    }
+    const isOk = e.keyCode === KeyCode.KEYCODE_DPAD_CENTER
+      || e.keyCode === KeyCode.KEYCODE_ENTER
+      || e.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER;
+    const isLeft = e.keyCode === KeyCode.KEYCODE_DPAD_LEFT;
+    const isRight = e.keyCode === KeyCode.KEYCODE_DPAD_RIGHT;
+    if (isOk) {
+      if (this.mvControls) {
+        this.onMvAction(this.mvCtrlIndex);
+      } else {
+        this.showMvControls();
+      }
+      return;
+    }
+    if (!this.mvControls) {
+      if (isLeft) {
+        Player.inst.seek(Math.max(0, this.st.positionMs - 10000));
+      } else if (isRight) {
+        Player.inst.seek(this.st.positionMs + 10000);
+      }
+      return;
+    }
+    if (isLeft) {
+      this.mvCtrlIndex = Math.max(0, this.mvCtrlIndex - 1);
+      this.startMvCtrlTimer();
+    } else if (isRight) {
+      this.mvCtrlIndex = Math.min(3, this.mvCtrlIndex + 1);
+      this.startMvCtrlTimer();
+    }
   }
 
   private progressRatio(): number {
@@ -152,7 +306,11 @@ export struct PlayerScreen {
             glyph: '×',
             glyphSize: 22,
             onPick: () => {
-              this.onClose();
+              if (this.st.isMv) {
+                this.closeMv();
+              } else {
+                this.onClose();
+              }
             },
           })
           Blank()
@@ -229,6 +387,11 @@ export struct PlayerScreen {
                   .fontSize(F.caption)
                   .fontColor(C.Danger)
                   .maxLines(2)
+              }
+              if (this.mvMsg.length > 0) {
+                Text(this.mvMsg)
+                  .fontSize(F.caption)
+                  .fontColor(C.TextMuted)
               }
             }
             .width(340)
@@ -375,6 +538,15 @@ export struct PlayerScreen {
                 }
               },
             })
+            if (this.st.currentTrack() !== null && this.st.currentTrack()!.hasMv) {
+              GlyphButton({
+                glyph: this.mvLoading ? '…' : 'MV',
+                glyphSize: 13,
+                onPick: () => {
+                  this.startMv();
+                },
+              })
+            }
             GlyphButton({
               icon: GlyphIcon.QUEUE,
               iconSize: 20,
@@ -585,6 +757,195 @@ export struct PlayerScreen {
         .onClick(() => {
           this.showListPicker = false;
         })
+      }
+
+      // MV 视频层：同一个 AVPlayer 输出到 XComponent 的 surface
+      if (this.mvUrl.length > 0) {
+        Stack({ alignContent: Alignment.TopStart }) {
+          XComponent({ id: 'mv_surface', type: XComponentType.SURFACE, controller: this.xController })
+            .width('100%')
+            .height('100%')
+            .onLoad(() => {
+              const sid = this.xController.getXComponentSurfaceId();
+              if (!this.mvStarted && sid.length > 0) {
+                this.mvStarted = true;
+                Player.inst.playMvUrl(this.mvUrl, sid);
+                try {
+                  this.getUIContext().getFocusController().requestFocus('mv_layer');
+                } catch (e) {
+                  // 焦点切换失败时遥控器可能落到下层按钮
+                }
+              }
+            })
+
+          // 透明按键层：承接遥控器 OK / 左右键（Text 聚焦不显示焦点框）
+          Text(' ')
+            .width('100%')
+            .height('100%')
+            .fontSize(1)
+            .fontColor('#00000000')
+            .backgroundColor('#00000000')
+            .focusable(true)
+            .id('mv_layer')
+            .defaultFocus(true)
+            .onKeyEvent((e: KeyEvent) => {
+              this.handleMvKey(e);
+            })
+            .onClick(() => {
+              // 灵犀遥控是指针式：点画面呼出/收起控制条
+              if (this.mvControls) {
+                this.hideMvControls();
+              } else {
+                this.showMvControls();
+              }
+            })
+
+          Row({ space: D.m }) {
+            GlyphButton({
+              glyph: '×',
+              glyphSize: 22,
+              onPick: () => {
+                this.closeMv();
+              },
+            })
+            Blank()
+            Column({ space: 2 }) {
+              Text(this.st.currentTrack() === null ? '' : this.st.currentTrack()!.name)
+                .fontSize(F.bodyLarge)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.st.currentTrack() === null ? '' : this.st.currentTrack()!.singer)
+                .fontSize(F.caption)
+                .fontColor('#B3FFFFFF')
+                .maxLines(1)
+            }
+            .alignItems(HorizontalAlign.Center)
+            Blank()
+            Text('MV')
+              .fontSize(11)
+              .fontColor('#FFFFFF')
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .borderRadius(4)
+              .borderWidth(1)
+              .borderColor('#66FFFFFF')
+          }
+          .width('100%')
+          .padding({ left: D.xxl, right: D.xxl, top: D.l })
+          .alignItems(VerticalAlign.Center)
+
+          // 控制条：遥控器 OK 呼出，5 秒无操作自动收起
+          if (this.mvControls) {
+            Column() {
+              Blank()
+              Column({ space: D.m }) {
+                Row({ space: D.m }) {
+                  Text(this.fmt(this.st.positionMs))
+                    .fontSize(F.caption)
+                    .fontColor('#FFFFFF')
+                    .width(52)
+                  Stack({ alignContent: Alignment.Start }) {
+                    Row()
+                      .width('100%')
+                      .height(4)
+                      .borderRadius(2)
+                      .backgroundColor('#66FFFFFF')
+                    Row()
+                      .width(`${this.progressRatio() * 100}%`)
+                      .height(4)
+                      .borderRadius(2)
+                      .backgroundColor(C.Progress)
+                  }
+                  .layoutWeight(1)
+                  .height(4)
+                  Text(this.fmt(this.st.durationMs))
+                    .fontSize(F.caption)
+                    .fontColor('#FFFFFF')
+                    .width(52)
+                    .textAlign(TextAlign.End)
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                Row({ space: D.l }) {
+                  Button('-10秒')
+                    .fontSize(15)
+                    .fontColor(C.TextPrimary)
+                    .width(96)
+                    .height(64)
+                    .borderRadius(32)
+                    .backgroundColor('#CC2A2D38')
+                    .borderWidth(this.mvCtrlIndex === 0 ? 3 : 0)
+                    .borderColor(C.FocusBorder)
+                    .focusable(false)
+                    .onClick(() => {
+                      this.onMvAction(0);
+                    })
+                  Button(this.st.isPlaying ? '暂停' : '播放')
+                    .fontSize(18)
+                    .fontColor(C.BgDeep)
+                    .width(88)
+                    .height(72)
+                    .borderRadius(36)
+                    .backgroundColor(C.BrandPrimary)
+                    .borderWidth(this.mvCtrlIndex === 1 ? 3 : 0)
+                    .borderColor('#FFFFFF')
+                    .focusable(false)
+                    .onClick(() => {
+                      this.onMvAction(1);
+                    })
+                  Button('+10秒')
+                    .fontSize(15)
+                    .fontColor(C.TextPrimary)
+                    .width(96)
+                    .height(64)
+                    .borderRadius(32)
+                    .backgroundColor('#CC2A2D38')
+                    .borderWidth(this.mvCtrlIndex === 2 ? 3 : 0)
+                    .borderColor(C.FocusBorder)
+                    .focusable(false)
+                    .onClick(() => {
+                      this.onMvAction(2);
+                    })
+                  Button('退出MV')
+                    .fontSize(15)
+                    .fontColor(C.TextPrimary)
+                    .width(104)
+                    .height(64)
+                    .borderRadius(32)
+                    .backgroundColor('#CC2A2D38')
+                    .borderWidth(this.mvCtrlIndex === 3 ? 3 : 0)
+                    .borderColor(C.FocusBorder)
+                    .focusable(false)
+                    .onClick(() => {
+                      this.onMvAction(3);
+                    })
+                }
+                .width('100%')
+                .justifyContent(FlexAlign.Center)
+
+                Text('点击按钮操作 · 点画面收起')
+                  .fontSize(11)
+                  .fontColor('#99FFFFFF')
+                  .width('100%')
+                  .textAlign(TextAlign.Center)
+              }
+              .width('100%')
+              .padding({ left: D.xxl, right: D.xxl, top: D.l, bottom: D.xl })
+              .backgroundColor('#B3000000')
+              .onClick(() => {
+                // 点击控制条空白处不穿透到视频层，避免误收起
+              })
+            }
+            .width('100%')
+            .height('100%')
+            .justifyContent(FlexAlign.End)
+          }
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor(Color.Black)
       }
     }
     .width('100%')

@@ -1,13 +1,11 @@
 import { common, bundleManager } from '@kit.AbilityKit';
 import { C, D, F } from '../../common/Theme';
-import { UserScript } from '../../model/Script';
 import { ScriptManager, ImportResult } from '../../services/ScriptManager';
-import { CatalogScript, SCRIPT_CATALOG } from '../../services/ScriptCatalog';
 import { NetEaseAuth } from '../../source/NetEaseAuth';
 import { PayFilter } from '../../source/PayFilter';
 import { QrCodeView } from '../components/QrCodeView';
 
-/** 音源库一行：已安装的脚本 + 在线库里没装过的条目，合并成一张列表 */
+/** 音源库一行：用户自行导入的脚本 */
 class LibRow {
   key: string = '';
   name: string = '';
@@ -56,45 +54,13 @@ export struct SettingsScreen {
     this.stopQr();
   }
 
-  /** 名字主干：去掉括号说明、空格和版本号，用来对齐「库标签」和「脚本 @name」 */
-  private static coreName(n: string): string {
-    const cut = n.split(/[（(\s]/)[0];
-    return cut.replace(/v?\d+(\.\d+)*/gi, '').replace(/[^0-9a-zA-Z\u4e00-\u9fa5]/g, '').toLowerCase();
-  }
-
-  /** 库条目与已装脚本是否同一条：优先按来源链接，其次按名字主干 */
-  private static match(c: CatalogScript, s: UserScript): boolean {
-    if (s.sourceUrl.length > 0 && s.sourceUrl === c.url) {
-      return true;
-    }
-    return SettingsScreen.coreName(s.name) === SettingsScreen.coreName(c.name);
-  }
-
   private refresh(): void {
     if (this.ctx === null) {
       return;
     }
     const data = ScriptManager.list(this.ctx);
     const list: LibRow[] = [];
-    // 库里固定的条目就是主列表；装没装只影响右侧按钮和「使用中」标记
-    for (const c of SCRIPT_CATALOG) {
-      const hit = data.scripts.find((s: UserScript) => SettingsScreen.match(c, s));
-      const r = new LibRow();
-      r.name = c.name;
-      r.url = c.url;
-      r.meta = c.desc;
-      r.installed = hit !== undefined;
-      r.id = hit === undefined ? '' : hit.id;
-      r.active = hit !== undefined && hit.id === data.activeId;
-      // key 带上安装/激活状态，否则 ForEach 复用旧节点，按钮不会变
-      r.key = `c_${c.url}_${r.installed ? 'i' : 'n'}_${r.active ? 'a' : ''}`;
-      list.push(r);
-    }
-    // 通过链接/源码导入、但不在库里的脚本，附在最后，避免导入后无法管理
     for (const s of data.scripts) {
-      if (SCRIPT_CATALOG.some((c: CatalogScript) => SettingsScreen.match(c, s))) {
-        continue;
-      }
       const r = new LibRow();
       r.name = s.name;
       r.id = s.id;
@@ -374,29 +340,16 @@ export struct SettingsScreen {
           .fontColor(C.BrandBright)
       }
 
-      if (r.installed) {
-        Text('删除')
-          .fontSize(F.caption)
-          .fontColor(C.Danger)
-          .padding({ left: D.m, right: D.m, top: 5, bottom: 5 })
-          .borderRadius(D.radiusSmall)
-          .backgroundColor('#14FFFFFF')
-          .focusable(true)
-          .onClick(() => {
-            this.doRemove(r.id);
-          })
-      } else {
-        Text(this.busy ? '…' : '安装')
-          .fontSize(F.caption)
-          .fontColor(this.busy ? C.TextMuted : C.BgDeep)
-          .padding({ left: D.m, right: D.m, top: 5, bottom: 5 })
-          .borderRadius(D.radiusSmall)
-          .backgroundColor(this.busy ? C.CardElevated : C.BrandPrimary)
-          .focusable(true)
-          .onClick(() => {
-            this.doInstallUrl(r.url, r.name);
-          })
-      }
+      Text('删除')
+        .fontSize(F.caption)
+        .fontColor(C.Danger)
+        .padding({ left: D.m, right: D.m, top: 5, bottom: 5 })
+        .borderRadius(D.radiusSmall)
+        .backgroundColor('#14FFFFFF')
+        .focusable(true)
+        .onClick(() => {
+          this.doRemove(r.id);
+        })
     }
     .width('100%')
     .padding(D.m)
@@ -428,17 +381,25 @@ export struct SettingsScreen {
             .fontColor(C.TextMuted)
             .width('100%')
 
-          List({ space: D.s }) {
-            ForEach(this.rows, (r: LibRow) => {
-              ListItem() {
-                this.libCard(r)
-              }
-            }, (r: LibRow) => r.key)
+          if (this.rows.length === 0) {
+            Text('尚未导入音源脚本，当前使用内置直连兜底')
+              .fontSize(F.caption)
+              .fontColor(C.TextMuted)
+              .width('100%')
+              .padding({ top: D.m })
+          } else {
+            List({ space: D.s }) {
+              ForEach(this.rows, (r: LibRow) => {
+                ListItem() {
+                  this.libCard(r)
+                }
+              }, (r: LibRow) => r.key)
+            }
+            .width('100%')
+            .layoutWeight(1)
+            .scrollBar(BarState.Auto)
+            .cachedCount(8)
           }
-          .width('100%')
-          .layoutWeight(1)
-          .scrollBar(BarState.Auto)
-          .cachedCount(8)
         }
         .width('44%')
         .height('100%')
@@ -489,6 +450,11 @@ export struct SettingsScreen {
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
+
+          Text('应用不内置任何音源脚本。可在 GitHub 搜索 lx-music 音源汇总库自行获取；导入前请确认脚本授权与平台条款。')
+            .fontSize(10)
+            .fontColor(C.TextMuted)
+            .width('100%')
 
           if (this.message.length > 0) {
             Text(this.message)

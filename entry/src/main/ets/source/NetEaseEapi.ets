@@ -1,5 +1,6 @@
 import { Http } from '../common/Http';
 import { asArray, asNum, asObject, asStr } from '../common/Json';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Quality, SourceID, Track } from '../model/Core';
 import { eapiPost } from './EapiTransport';
 import { NetEaseAuth } from './NetEaseAuth';
@@ -37,10 +38,14 @@ export class NetEaseEapi {
     if (q === Quality.K128) {
       return 'standard';
     }
-    if (q === Quality.FLAC || q === Quality.FLAC24) {
+    if (q === Quality.FLAC) {
       return 'lossless';
     }
-    if (q === Quality.HIRES || q === Quality.ATMOS || q === Quality.ATMOS_PLUS || q === Quality.MASTER) {
+    if (q === Quality.MASTER) {
+      return 'jymaster';
+    }
+    if (q === Quality.FLAC24 || q === Quality.HIRES
+      || q === Quality.ATMOS || q === Quality.ATMOS_PLUS) {
       return 'hires';
     }
     return 'exhigh';
@@ -48,28 +53,62 @@ export class NetEaseEapi {
 
   /** 服务端实际档位 → 本地音质枚举 */
   static qualityOf(level: string, br: number): Quality {
-    if (level === 'lossless' || level === 'hires' || level === 'jymaster' || level === 'jyeffect') {
+    if (level === 'jymaster') {
+      return Quality.MASTER;
+    }
+    if (level === 'jyeffect' || level === 'sky') {
+      return Quality.ATMOS;
+    }
+    if (level === 'hires') {
+      return Quality.FLAC24;
+    }
+    if (level === 'lossless') {
       return Quality.FLAC;
     }
-    if (br >= 320000 || level === 'exhigh') {
-      return Quality.K320;
-    }
-    if (br >= 190000) {
+    if (level === 'exhigh' || level === 'higher' || br >= 190000) {
       return Quality.K320;
     }
     return Quality.K128;
   }
 
-  /** 取播放地址；无版权或取不到返回 null */
+  /**
+   * 取播放地址；无版权或取不到返回 null。
+   * 服务端经常把超出权限的档位静默压到 128k（level 仍返回 200 和一条 url），
+   * 所以拿到地址后还要比较实际档位：比请求档低时继续往下试，取能拿到的最高一档。
+   */
   static async songUrl(id: string, quality: Quality): Promise<NetEaseUrlResult | null> {
     const levels: string[] = NetEaseEapi.levelCascade(NetEaseEapi.levelFor(quality));
+    let best: NetEaseUrlResult | null = null;
     for (let i = 0; i < levels.length; i++) {
       const r = await NetEaseEapi.request(id, levels[i]);
-      if (r !== null && r.url.length > 0) {
+      if (r === null || r.url.length === 0) {
+        continue;
+      }
+      if (best === null || NetEaseEapi.levelRank(r.level) > NetEaseEapi.levelRank(best.level)) {
+        best = r;
+      }
+      if (NetEaseEapi.levelRank(r.level) >= NetEaseEapi.levelRank(levels[i])) {
         return r;
       }
+      // 后面还有可能拿到比实际结果更高的档位时继续试
+      let canImprove = false;
+      for (let j = i + 1; j < levels.length; j++) {
+        if (NetEaseEapi.levelRank(levels[j]) > NetEaseEapi.levelRank(r.level)) {
+          canImprove = true;
+          break;
+        }
+      }
+      if (!canImprove) {
+        return best;
+      }
     }
-    return null;
+    return best;
+  }
+
+  private static levelRank(level: string): number {
+    const order: string[] = ['standard', 'higher', 'exhigh', 'lossless', 'hires', 'jymaster'];
+    const i = order.indexOf(level);
+    return i < 0 ? 0 : i;
   }
 
   /** 高 → 低，最终都会落到 standard */
@@ -84,7 +123,9 @@ export class NetEaseEapi {
 
   private static async request(id: string, level: string): Promise<NetEaseUrlResult | null> {
     try {
-      const payload = JSON.stringify(new UrlPayload(id, level, 'mp3'));
+      // 无损 / Hi-Res 必须声明 encodeType=flac，否则服务端只回 mp3 标准档
+      const encodeType = level === 'lossless' || level === 'hires' || level === 'jymaster' ? 'flac' : 'mp3';
+      const payload = JSON.stringify(new UrlPayload(id, level, encodeType));
       const text = (await eapiPost(URL_API, payload, NetEaseAuth.eapiCookie())).text;
       const json = asObject(JSON.parse(text) as Object);
       if (json === null) {
@@ -108,6 +149,10 @@ export class NetEaseEapi {
       out.size = asNum(d['size'], 0);
       out.fee = asNum(d['fee'], 0);
       out.trial = asObject(d['freeTrialInfo']) !== null;
+      if (out.url.length > 0) {
+        hilog.info(0x0001, 'NetEaseEapi', 'req=%{public}s actual=%{public}s br=%{public}d',
+          level, out.level, out.br);
+      }
       return out.url.length > 0 ? out : null;
     } catch (e) {
       return null;
